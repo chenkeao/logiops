@@ -170,6 +170,21 @@ void ReceiverMonitor::waitForDevice(hidpp::DeviceIndex index) {
                 },
                  [self_weak = _self, index](
                          [[maybe_unused]] const std::vector<uint8_t>& report) {
+                     auto self = self_weak.lock();
+                     if (!self)
+                         return;
+
+                     EventHandlerLock<raw::RawDevice> removed;
+                     {
+                         const std::lock_guard lock(self->_wait_mutex);
+                         auto it = self->_waiters.find(index);
+                         if (it == self->_waiters.end())
+                             return;
+                         removed = std::move(it->second);
+                         self->_waiters.erase(it);
+                     }
+                     removed = {};
+
                      hidpp::DeviceConnectionEvent event{};
                      event.withPayload = false;
                      event.linkEstablished = true;
@@ -218,10 +233,19 @@ void ReceiverMonitor::_stopPair() {
 
 void ReceiverMonitor::_addHandler(const hidpp::DeviceConnectionEvent& event, int tries) {
     auto device_path = _receiver->devicePath();
+    {
+        EventHandlerLock<raw::RawDevice> removed;
+        {
+            const std::lock_guard lock(_wait_mutex);
+            auto it = _waiters.find(event.index);
+            if (it != _waiters.end()) {
+                removed = std::move(it->second);
+                _waiters.erase(it);
+            }
+        }
+    }
     try {
         addDevice(event);
-        const std::lock_guard lock(_wait_mutex);
-        _waiters.erase(event.index);
     } catch (DeviceNotReady& e) {
         if (tries == max_tries) {
             logPrintf(WARN, "Failed to add device %s:%d after %d tries."
